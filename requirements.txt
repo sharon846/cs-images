@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+torch
+torchvision
+transformers
+accelerate
+pillow
+requests
+qwen-vl-utils
