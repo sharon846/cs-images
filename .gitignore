@@ -1,0 +1,6 @@
+env/
+.env
+results/
+test/
+.vs/*
+__pycache__/

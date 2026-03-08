@@ -1,106 +1,268 @@
 import os
-import torch
-import requests
-from io import BytesIO
-from PIL import Image
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from transformers import AutoProcessor, AutoModelForImageTextToText
+from dotenv import load_dotenv
+from openai import OpenAI
 
 app = FastAPI()
+load_dotenv()
 
 # Configuration
-MODEL_ID = "Qwen/Qwen3-VL-8B-Instruct"
-
-# Global model loading (loaded once at startup)
-print("Loading model to GPU...")
-processor = AutoProcessor.from_pretrained(MODEL_ID, trust_remote_code=True)
-model = AutoModelForImageTextToText.from_pretrained(
-    MODEL_ID,
-    torch_dtype=torch.bfloat16,
-    device_map="auto",
-    trust_remote_code=True,
-).eval()
+MODEL_ID = "qwen/qwen3-vl-8b-instruct"
+NOVITA_BASE_URL = "https://api.novita.ai/openai"
+NOVITA_API_KEY = os.environ.get("notiva_ai_key") or os.environ.get("NOVITA_API_KEY")
 
 class ImageRequest(BaseModel):
     url: str
 
 prompt = """
-You are given an image of a course grade distribution.
+You are given a screenshot of a university course grade distribution page in Hebrew.
 
-Extract the following structured information from the image:
+The screenshot may appear in two formats:
 
-1. **Course code** (the numeric course identifier appearing at the top, e.g., 203.2020).
-2. **Average grade** (the number next to "ממוצע").
-3. **Grade distribution counts** for the following 10 bins:
+FORMAT A — Histogram  
+Bars represent counts of students in grade ranges.
 
-   * 0–10
-   * 11–20
-   * 21–30
-   * 31–40
-   * 41–50
-   * 51–60
-   * 61–70
-   * 71–80
-   * 81–90
-   * 91+
+FORMAT B — Table  
+Two rows appear:
+Row 1 = grade bins  
+Row 2 = number of students in each bin.
 
-Return the result strictly in the following JSON format:
+Your task is to extract structured data from the screenshot.
 
-```json
+------------------------------------------------
+
+FIELDS TO EXTRACT
+
+1. course_code
+
+The course code is a numeric identifier like:
+
+203.2020
+214.1100
+203.1820
+
+Sometimes it appears embedded inside other characters such as:
+
+01א203.2020
+
+Extract only the numeric portion.
+
+If the course code is not visible, return null.
+
+------------------------------------------------
+
+2. average
+
+Look for the Hebrew label:
+
+ממוצע
+
+Extract the number next to it.
+
+Example:
+
+ממוצע: 52.195
+
+If the average is not visible, return null.
+
+------------------------------------------------
+
+3. publication_date
+
+Look for the Hebrew label:
+
+תאריך
+
+Extract the date next to it.
+
+Example:
+
+תאריך: 10/03/2025
+
+Return the date exactly as it appears in the image (DD/MM/YYYY).
+
+If the date is not visible, return null.
+
+------------------------------------------------
+
+4. grade distribution bins
+
+Always return the following bins:
+
+0-10  
+11-20  
+21-30  
+31-40  
+41-50  
+51-60  
+61-70  
+71-80  
+81-90  
+91+
+
+Important:
+
+The final bin may appear as:
+
+91-100  
+or  
+91 <
+
+Both correspond to **91+**.
+
+------------------------------------------------
+
+READING VALUES FROM TABLE FORMAT
+
+If the screenshot shows a table:
+
+Row 1 = bins  
+Row 2 = counts
+
+Directly map the numbers.
+
+Example:
+
+0-10 | 11-20 | 21-30  
+2    | 3     | 4
+
+Means:
+
+0-10 = 2  
+11-20 = 3  
+21-30 = 4
+
+------------------------------------------------
+
+READING VALUES FROM HISTOGRAM FORMAT
+
+Bars represent counts.
+
+Use the y-axis tick marks to determine the bar height.
+
+IMPORTANT:
+
+If the y-axis does not start at 0, the minimum possible value is the lowest y-axis tick.
+
+Example:
+
+If the lowest tick is 1, then bins with no visible bar should be interpreted as **1**, not 0.
+
+Only return 0 if the y-axis baseline is clearly 0.
+
+All bin values must be integers.
+
+------------------------------------------------
+
+OUTPUT FORMAT
+
+Return only valid JSON.
+
+No markdown.
+No explanations.
+
+Schema:
+
 {
-  "course_code": "...",
-  "average": ...,
+  "course_code": "string or null",
+  "average": number or null,
+  "publication_date": "string or null",
   "bins": {
-    "0-10": ...,
-    "11-20": ...,
-    "21-30": ...,
-    "31-40": ...,
-    "41-50": ...,
-    "51-60": ...,
-    "61-70": ...,
-    "71-80": ...,
-    "81-90": ...,
-    "91+": ...
+    "0-10": integer,
+    "11-20": integer,
+    "21-30": integer,
+    "31-40": integer,
+    "41-50": integer,
+    "51-60": integer,
+    "61-70": integer,
+    "71-80": integer,
+    "81-90": integer,
+    "91+": integer
   }
 }
-```
 
-If a bin has no visible bar, return 0 for that bin.
-Numbers must be numeric (not strings).
+------------------------------------------------
+
+STRICT RULES
+
+Always return all keys.
+
+Never omit bins.
+
+If a field cannot be read:
+- course_code = null
+- average = null
+- publication_date = null
+
+Never output anything outside the JSON.
+Never return an empty response.
 """
 
 @app.get("/health")
 def health_check():
-    # Once the model is loaded into memory, this will return 200
     return {"status": "ready"}
 
 @app.post("/extract")
 async def extract_grades(request: ImageRequest):
     try:
-        # Download image
-        response = requests.get(request.url, timeout=10)
-        image = Image.open(BytesIO(response.content)).convert("RGB")
-        
-        # Prepare Prompt (As per your original script)
-        messages = [{
-            "role": "user",
-            "content": [
-                {"type": "image", "image": image},
-                {"type": "text", "text": prompt}
-            ]
-        }]
-        
-        text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        inputs = processor(text=[text], images=[image], return_tensors="pt").to(model.device)
+        if not NOVITA_API_KEY:
+            raise HTTPException(
+                status_code=500,
+                detail="Novita API key is missing. Set `notiva_ai_key` or `NOVITA_API_KEY`.",
+            )
 
-        with torch.no_grad():
-            out = model.generate(**inputs, max_new_tokens=512, temperature=0.0)
+        client = OpenAI(
+            base_url=NOVITA_BASE_URL,
+            api_key=NOVITA_API_KEY,
+        )
 
-        generated_ids = [output_ids[len(input_ids):] for input_ids, output_ids in zip(inputs["input_ids"], out)]
-        decoded = processor.batch_decode(generated_ids, skip_special_tokens=True)[0]
-        
-        return {"data": decoded}
+        completion = client.chat.completions.create(
+            model=MODEL_ID,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": request.url,
+                                "detail": "high",
+                            },
+                        },
+                        {"type": "text", "text": prompt},
+                    ],
+                }
+            ],
+            temperature=0.0,
+            max_tokens=512,
+            stream=False,
+        )
+
+        if not completion.choices:
+            raise HTTPException(status_code=502, detail="No choices returned by Novita API.")
+
+        decoded = completion.choices[0].message.content or ""
+        usage = completion.usage
+
+        print(f"Model output: {decoded}")
+        print(
+            "Token usage: "
+            f"prompt={getattr(usage, 'prompt_tokens', 0) or 0}, "
+            f"completion={getattr(usage, 'completion_tokens', 0) or 0}, "
+            f"total={getattr(usage, 'total_tokens', 0) or 0}"
+        )
+
+        return {
+            "data": decoded,
+            "usage": {
+                "prompt_tokens": getattr(usage, "prompt_tokens", 0) or 0,
+                "completion_tokens": getattr(usage, "completion_tokens", 0) or 0,
+                "total_tokens": getattr(usage, "total_tokens", 0) or 0,
+            },
+        }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
