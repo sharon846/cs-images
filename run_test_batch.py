@@ -86,7 +86,17 @@ If the date is not visible, return null.
 
 ------------------------------------------------
 
-4. grade distribution bins
+4. baseline_value
+
+Look at the y-axis (vertical axis) of the histogram.
+Identify the lowest number marked on this axis.
+- If the lowest visible y-axis tick is 1, the baseline is 1.
+- If the lowest visible y-axis tick is 0, the baseline is 0.
+- If the image is a table instead of a histogram, return 0.
+
+------------------------------------------------
+
+5. grade distribution bins
 
 Always return the following bins:
 
@@ -141,15 +151,12 @@ Bars represent counts.
 
 Use the y-axis tick marks to determine the bar height.
 
-IMPORTANT:
-
-If the y-axis does not start at 0, the minimum possible value is the lowest y-axis tick.
+IMPORTANT BASELINE RULE:
+The value of any empty bin (where no bar is visible at all) is EXACTLY EQUAL to the `baseline_value` you extracted above. 
 
 Example:
-
-If the lowest tick is 1, then bins with no visible bar should be interpreted as **1**, not 0.
-
-Only return 0 if the y-axis baseline is clearly 0.
+If `baseline_value` is 1, then a bin with no visible bar must be interpreted as **1**, not 0.
+Only return 0 for an empty bin if the `baseline_value` is clearly 0.
 
 All bin values must be integers.
 
@@ -168,6 +175,7 @@ Schema:
   "course_code": "string or null",
   "average": number or null,
   "publication_date": "string or null",
+  "baseline_value": integer,
   "bins": {
     "0-10": integer,
     "11-20": integer,
